@@ -46,6 +46,21 @@ const allScenarios = {
       tags: { scenario: 'smoke' },
       exec: 'smokeScenario',
     },
+    // smoke보다 강한 본부하: 초당 요청량을 유지하면서 검색/홈/상세+차트를 섞는다.
+    load_read: {
+      executor: 'ramping-arrival-rate',
+      startRate: 10,
+      timeUnit: '1s',
+      stages: [
+        { duration: '1m', target: 30 },
+        { duration: '2m', target: 60 },
+        { duration: '1m', target: 0 },
+      ],
+      preAllocatedVUs: 50,
+      maxVUs: 100,
+      tags: { scenario: 'load_read' },
+      exec: 'loadReadScenario',
+    },
     // 홈/메인 화면 진입 — themes + top-volume + search 동시 부하
     market_overview: {
       executor: 'ramping-vus',
@@ -167,4 +182,42 @@ export function searchStressScenario(data) {
   stockErrors.add(!checkStatus(r, 'stress/search', 200));
 
   sleep(0.3 + Math.random() * 0.5);
+}
+
+export function loadReadScenario(data) {
+  const branch = Math.random();
+
+  if (branch < 0.55) {
+    const kw = pick(KEYWORDS);
+    const r = http.get(
+      url(`/api/v1/stocks/search?keyword=${encodeURIComponent(kw)}&page=0&size=10`),
+      authHeaders(data.tokens),
+    );
+    searchDuration.add(r.timings.duration);
+    stockErrors.add(!checkStatus(r, 'load/search', 200));
+    sleep(0.05 + Math.random() * 0.15);
+    return;
+  }
+
+  if (branch < 0.8) {
+    const responses = http.batch([
+      ['GET', url('/api/v1/stocks/themes'),     null, authHeaders(data.tokens)],
+      ['GET', url('/api/v1/stocks/top-volume'), null, authHeaders(data.tokens)],
+    ]);
+    checkStatus(responses[0], 'load/themes', 200);
+    stockErrors.add(!checkStatus(responses[1], 'load/top-volume', 200));
+    sleep(0.05 + Math.random() * 0.1);
+    return;
+  }
+
+  const ticker = pick(TICKERS);
+  const interval = pick(INTERVALS);
+  const responses = http.batch([
+    ['GET', url(`/api/v1/stocks/${ticker}`), null, authHeaders(data.tokens)],
+    ['GET', url(`/api/v1/stocks/${ticker}/chart?index=${interval}`), null, authHeaders(data.tokens)],
+  ]);
+  stockErrors.add(!checkStatus(responses[0], 'load/detail', 200, 404));
+  chartDuration.add(responses[1].timings.duration);
+  stockErrors.add(!checkStatus(responses[1], 'load/chart', 200, 404));
+  sleep(0.05 + Math.random() * 0.15);
 }
